@@ -6,7 +6,7 @@ plugins {
 
 val extName = "PolySub"
 val extClass = ".PolySubSource"
-val extVersionCode = 1
+val extVersionCode = 2
 val extLibVersion = 14
 
 android {
@@ -26,24 +26,27 @@ android {
         manifestPlaceholders["torrent"] = 1
     }
 
+    val releaseKeystorePath = System.getenv("KEYSTORE_PATH")
+    val hasReleaseKeystore = !releaseKeystorePath.isNullOrBlank()
+
     signingConfigs {
-        create("release") {
-            val keystorePath = System.getenv("KEYSTORE_PATH")
-            if (!keystorePath.isNullOrBlank()) {
-                storeFile = file(keystorePath)
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
                 storePassword = System.getenv("KEY_STORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
-            } else {
-                // Fallback to debug signing for local sideload builds
-                initWith(signingConfigs.getByName("debug"))
             }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
         }
         debug {
