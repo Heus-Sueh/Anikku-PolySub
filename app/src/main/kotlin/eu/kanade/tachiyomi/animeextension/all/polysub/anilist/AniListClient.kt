@@ -126,7 +126,7 @@ object AniListClient {
         cleanTitles.forEachIndexed { index, title ->
             val escaped = title.replace("\\", "\\\\").replace("\"", "\\\"")
             queryBuilder.append(
-                """  m$index: Media(search: "$escaped", type: ANIME, isAdult: false) { $MEDIA_FIELDS }""",
+                """  m$index: Page(page: 1, perPage: 1) { media(search: "$escaped", type: ANIME, isAdult: false) { $MEDIA_FIELDS } }""",
             ).append('\n')
         }
         queryBuilder.append("}")
@@ -134,7 +134,6 @@ object AniListClient {
         val request = buildGraphQlRequest(queryBuilder.toString(), buildJsonObject {})
         return runCatching {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return emptyMap()
                 val body = response.body?.string().orEmpty()
                 if (body.isBlank()) return emptyMap()
                 val root = json.decodeFromString<JsonObject>(body)
@@ -142,13 +141,13 @@ object AniListClient {
 
                 buildMap {
                     cleanTitles.forEachIndexed { index, title ->
-                        val elem = data["m$index"]
-                        if (elem != null && elem is JsonObject) {
-                            runCatching {
-                                json.decodeFromString(AniListMedia.serializer(), elem.toString())
-                            }.getOrNull()?.let { media ->
-                                put(title, media)
-                            }
+                        val pageObj = data["m$index"] as? JsonObject ?: return@forEachIndexed
+                        val mediaArr = pageObj["media"] as? kotlinx.serialization.json.JsonArray ?: return@forEachIndexed
+                        val firstElem = mediaArr.firstOrNull() as? JsonObject ?: return@forEachIndexed
+                        runCatching {
+                            json.decodeFromString(AniListMedia.serializer(), firstElem.toString())
+                        }.getOrNull()?.let { media ->
+                            put(title, media)
                         }
                     }
                 }

@@ -17,7 +17,7 @@ object ReleaseParser {
     private val CODEC_HEVC_REGEX = Regex("""(?i)\b(?:hevc|x265|h\.?265)\b""")
     private val CODEC_AVC_REGEX = Regex("""(?i)\b(?:avc|x264|h\.?264)\b""")
 
-    private val SOURCE_TAG_REGEX = Regex("""(?i)\b(CR|NF|AMZN|DSNP|HIDIVE|B-Global|BILI|TVING|ADN|ABEMA|BD|BluRay)\b""")
+    private val SOURCE_TAG_REGEX = Regex("""(?i)\b(CR|NF|AMZN|DSNP|HIDIVE|B-Global|BILI|TVING|ADN|ABEMA|BD|Blu-?Ray)\b""")
     private val AUDIO_TAG_REGEX = Regex("""(?i)\b(Multi-Audio|Dual-Audio|EAC3|DDP\d\.\d|FLAC|Opus\d?\.\d?|AAC\d?\.\d?)\b""")
     private val REPACK_OR_V2_REGEX = Regex("""(?i)(?:\brepack\b|\bproper\b|\d+(?:\.\d+)?v[2-9]\b)""")
     private val BATCH_KEYWORD_REGEX = Regex("""(?i)(?:\[\s*batch\s*]|\(\s*batch\s*\)|\bbatch\b)""")
@@ -25,8 +25,8 @@ object ReleaseParser {
     // Erai-raws / fansub batch range: "Title - 01 ~ 12 [1080p ...]" or "Title - 01-12"
     private val DASH_RANGE_REGEX = Regex("""^(.+?)\s+-\s+(\d{1,4}(?:\.\d)?)\s*(?:~|-)\s*(\d{1,4}(?:\.\d)?)(?:\s|\(|\[|$)""")
 
-    // Standard SxxExx: "Title S01E10 ...", "Title - S01E10 [...]"
-    private val SEASON_EPISODE_REGEX = Regex("""^(.+?)(?:\s+-\s+|\s+)S(\d{1,2})E(\d{1,4}(?:\.\d)?)(?:v\d+)?(?:\s|\(|\[|$)""", RegexOption.IGNORE_CASE)
+    // Standard SxxExx: "Title S01E10 ...", "Title - S01E10 [...]", "86.Eighty.Six.S01E01.1080p..."
+    private val SEASON_EPISODE_REGEX = Regex("""^(.+?)(?:\s+-\s+|[\s.]+)S(\d{1,2})E(\d{1,4}(?:\.\d)?)(?:v\d+)?(?:[\s.( \[]|$)""", RegexOption.IGNORE_CASE)
 
     // Erai-raws / standard fansub episode: "Title - 10 [1080p ...]" or "Title - 12.5v2 (...)"
     private val DASH_EPISODE_REGEX = Regex("""^(.+?)\s+-\s+(\d{1,4}(?:\.\d)?)(?:v\d+)?(?:\s*(?:\(|\[|$)|\s+END\b)""", RegexOption.IGNORE_CASE)
@@ -47,17 +47,25 @@ object ReleaseParser {
         Regex("""(?i)\b(\d{1,2})(?:nd|rd|th)\s+Season\b"""),
     )
 
-    fun parse(item: NyaaItem, uploader: UploaderProfile): ParsedRelease {
-        val rawTitle = item.title.trim()
-        val isMultiSub = uploader.isMultiSub(rawTitle)
-        val resolution = RESOLUTION_REGEX.find(rawTitle)?.groupValues?.get(1)?.toIntOrNull()
-        val codec = detectCodec(rawTitle)
-        val sourceTag = SOURCE_TAG_REGEX.find(rawTitle)?.groupValues?.get(1)?.uppercase()
-        val audioTag = AUDIO_TAG_REGEX.find(rawTitle)?.groupValues?.get(1)
-        val isRepackOrV2 = REPACK_OR_V2_REGEX.containsMatchIn(rawTitle)
-        val hasBatchKeyword = BATCH_KEYWORD_REGEX.containsMatchIn(rawTitle)
+    private val VIDEO_EXT_REGEX = Regex("""\.(?:mkv|mp4|avi|webm|m4v)$""", RegexOption.IGNORE_CASE)
 
-        val stripped = LEADING_GROUP_REGEX.replaceFirst(rawTitle, "").trim()
+    fun parse(
+        item: NyaaItem,
+        uploader: UploaderProfile,
+        providerId: String = "nyaa",
+        providerName: String = "Nyaa",
+    ): ParsedRelease {
+        val rawTitle = item.title.trim()
+        val titleNoExt = VIDEO_EXT_REGEX.replace(rawTitle, "").trim()
+        val isMultiSub = uploader.isMultiSub(titleNoExt)
+        val resolution = RESOLUTION_REGEX.find(titleNoExt)?.groupValues?.get(1)?.toIntOrNull()
+        val codec = detectCodec(titleNoExt)
+        val sourceTag = SOURCE_TAG_REGEX.find(titleNoExt)?.groupValues?.get(1)?.uppercase()
+        val audioTag = AUDIO_TAG_REGEX.find(titleNoExt)?.groupValues?.get(1)
+        val isRepackOrV2 = REPACK_OR_V2_REGEX.containsMatchIn(titleNoExt)
+        val hasBatchKeyword = BATCH_KEYWORD_REGEX.containsMatchIn(titleNoExt)
+
+        val stripped = LEADING_GROUP_REGEX.replaceFirst(titleNoExt, "").trim()
 
         var seriesTitle = stripped
         var seasonNumber: Int? = null
@@ -123,6 +131,8 @@ object ReleaseParser {
         }
 
         return ParsedRelease(
+            providerId = providerId,
+            providerName = providerName,
             uploaderId = uploader.id,
             uploaderName = uploader.displayName,
             rawTitle = rawTitle,
@@ -160,7 +170,12 @@ object ReleaseParser {
     }
 
     private fun cleanSeriesTitle(raw: String): String {
-        return raw
+        val spacesFixed = if (!raw.contains(' ') && raw.contains('.')) {
+            raw.replace('.', ' ')
+        } else {
+            raw
+        }
+        return spacesFixed
             .replace(Regex("""\s+"""), " ")
             .trim(' ', '-', '_')
     }

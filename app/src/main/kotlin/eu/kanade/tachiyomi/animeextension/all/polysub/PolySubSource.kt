@@ -14,13 +14,15 @@ import eu.kanade.tachiyomi.animeextension.all.polysub.anilist.AniListPageRespons
 import eu.kanade.tachiyomi.animeextension.all.polysub.anilist.AniListSingleResponse
 import eu.kanade.tachiyomi.animeextension.all.polysub.parser.EpisodePayload
 import eu.kanade.tachiyomi.animeextension.all.polysub.parser.MagnetBuilder
-import eu.kanade.tachiyomi.animeextension.all.polysub.parser.NyaaItem
 import eu.kanade.tachiyomi.animeextension.all.polysub.parser.NyaaRssParser
 import eu.kanade.tachiyomi.animeextension.all.polysub.parser.ParsedRelease
-import eu.kanade.tachiyomi.animeextension.all.polysub.parser.ReleaseParser
 import eu.kanade.tachiyomi.animeextension.all.polysub.parser.TitleMatcher
 import eu.kanade.tachiyomi.animeextension.all.polysub.parser.TorrentOption
-import eu.kanade.tachiyomi.animeextension.all.polysub.uploader.UploaderProfile
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.AnimeQueryContext
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.NyaaProvider
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.ProviderConfig
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.ProviderRegistry
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.TorrentAggregator
 import eu.kanade.tachiyomi.animeextension.all.polysub.uploader.UploaderRegistry
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -40,9 +42,8 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
 /**
- * Anikku / Aniyomi torrent extension for Erai-raws MultiSub releases, architected with a
- * pluggable [UploaderRegistry] to support additional Nyaa MultiSub uploaders out of the box
- * or via custom user settings.
+ * Anikku / Aniyomi multi-provider MultiSub torrent extension (Nyaa, nekoBT, TokyoTosho, SeaDex)
+ * with canonical hex infoHash deduplication and pluggable MultiSub uploaders.
  */
 class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
 
@@ -73,7 +74,28 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
     override fun popularAnimeParse(response: Response): AnimesPage =
         parseAniListPage(response)
 
-    // ============================== Latest (Live Nyaa MultiSub Feed) ==============================
+    // ============================== Latest (Multi-Provider MultiSub Feed) ==============================
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun fetchLatestUpdates(page: Int): Observable<AnimesPage> {
+        return Observable.fromCallable {
+            val providers = PolySubPreferences.activeProviders(preferences)
+            val config = PolySubPreferences.providerConfig(preferences)
+            val collected = mutableListOf<ParsedRelease>()
+
+            for (provider in providers) {
+                collected += runCatching {
+                    provider.fetchLatest(client, headers, json, config, page)
+                }.getOrDefault(emptyList())
+            }
+
+            val deduped = TorrentAggregator.deduplicateAndMerge(collected)
+                .sortedByDescending { it.nyaaItem.pubDateEpochMs }
+
+            val hasNext = page == 1 && providers.any { it.id == ProviderRegistry.ID_NYAA } && deduped.isNotEmpty()
+            buildAnimesPageFromReleases(deduped, hasNextPage = hasNext)
+        }
+    }
 
     override fun latestUpdatesRequest(page: Int): Request {
         val primary = PolySubPreferences.activeUploaders(preferences).first()
@@ -86,36 +108,12 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
     }
 
     override fun latestUpdatesParse(response: Response): AnimesPage {
-        val uploaders = PolySubPreferences.activeUploaders(preferences)
-        val primary = uploaders.first()
+        val config = PolySubPreferences.providerConfig(preferences)
+        val primary = config.activeUploaders.first()
         val body = response.body?.string().orEmpty()
-        val isRss = response.request.url.toString().contains("page=rss")
-
-        val rawItems = if (isRss) {
-            NyaaRssParser.parseRss(body)
-        } else {
-            NyaaRssParser.parseHtml(body, baseUrl)
-        }
-        val hasNextPage = if (isRss) {
-            rawItems.size >= NYAA_PAGE_SIZE
-        } else {
-            NyaaRssParser.hasNextHtmlPage(body)
-        }
-
-        val allReleases = mutableListOf<ParsedRelease>()
-        allReleases += filterReleases(rawItems, primary)
-
-        // When on page 1 and multiple uploaders are enabled, also merge their latest RSS items
-        if (isRss && uploaders.size > 1) {
-            for (extra in uploaders.drop(1)) {
-                val extraItems = fetchNyaaRssSafe(extra.buildRssUrl(baseUrl))
-                allReleases += filterReleases(extraItems, extra)
-            }
-        }
-
-        allReleases.sortByDescending { it.nyaaItem.pubDateEpochMs }
-
-        return buildAnimesPageFromReleases(allReleases, hasNextPage = hasNextPage)
+        val items = NyaaRssParser.parseRss(body)
+        val releases = NyaaProvider.filterReleases(items, primary, config.requireMultiSub)
+        return buildAnimesPageFromReleases(releases, hasNextPage = items.size >= NYAA_PAGE_SIZE)
     }
 
     // ============================== Search (AniList or Nyaa Direct) ==============================
@@ -160,20 +158,21 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         val items = NyaaRssParser.parseHtml(body, baseUrl)
         val hasNext = NyaaRssParser.hasNextHtmlPage(body)
 
-        val uploaders = PolySubPreferences.activeUploaders(preferences)
-        val matchedUploader = uploaders.firstOrNull { uploader ->
+        val config = PolySubPreferences.providerConfig(preferences)
+        val matchedUploader = config.activeUploaders.firstOrNull { uploader ->
             val user = uploader.nyaaUser
             val prefix = uploader.queryPrefix
             (user != null && requestUrl.contains("u=$user", ignoreCase = true)) ||
                 (prefix != null && requestUrl.contains(prefix, ignoreCase = true))
-        } ?: uploaders.first()
+        } ?: config.activeUploaders.first()
 
-        val releases = filterReleases(items, matchedUploader)
+        val releases = NyaaProvider.filterReleases(items, matchedUploader, config.requireMultiSub)
         return buildAnimesPageFromReleases(releases, hasNextPage = hasNext)
     }
 
     // ============================== Anime Details ==============================
 
+    @Suppress("OVERRIDE_DEPRECATION")
     override fun fetchAnimeDetails(anime: SAnime): Observable<SAnime> {
         return Observable.fromCallable {
             val ref = decodeAnimeRef(anime.url)
@@ -193,7 +192,7 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
                     url = anime.url
                     title = anime.title
                     thumbnail_url = anime.thumbnail_url
-                    description = anime.description ?: "Série encontrada diretamente no Nyaa (${ref.romaji ?: anime.title})."
+                    description = anime.description ?: "Série encontrada diretamente nos providers (${ref.romaji ?: anime.title})."
                     status = SAnime.UNKNOWN
                     initialized = true
                 }
@@ -223,8 +222,9 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         return SAnime.create().apply { status = SAnime.UNKNOWN }
     }
 
-    // ============================== Episode List (Multi-Uploader Nyaa Aggregation) ==============================
+    // ============================== Episode List (Multi-Provider Aggregation) ==============================
 
+    @Suppress("OVERRIDE_DEPRECATION")
     override fun fetchEpisodeList(anime: SAnime): Observable<List<SEpisode>> {
         return Observable.fromCallable {
             loadEpisodesForAnime(anime)
@@ -239,89 +239,67 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
     }
 
     override fun episodeListParse(response: Response): List<SEpisode> {
-        val primary = PolySubPreferences.activeUploaders(preferences).first()
+        val config = PolySubPreferences.providerConfig(preferences)
+        val primary = config.activeUploaders.first()
         val items = NyaaRssParser.parseRss(response.body?.string().orEmpty())
-        val releases = filterReleases(items, primary)
+        val releases = NyaaProvider.filterReleases(items, primary, config.requireMultiSub)
         return groupReleasesToEpisodes(releases)
     }
 
     private fun loadEpisodesForAnime(anime: SAnime): List<SEpisode> {
         val ref = decodeAnimeRef(anime.url)
-        val uploaders = PolySubPreferences.activeUploaders(preferences)
-        val candidateTitles = buildList {
-            ref.romaji?.takeIf { it.isNotBlank() }?.let(::add)
-            ref.english?.takeIf { it.isNotBlank() }?.let(::add)
-            ref.synonyms.filter { it.isNotBlank() }.forEach(::add)
-            if (isEmpty() && anime.title.isNotBlank()) add(anime.title)
-        }.distinct()
+        val providers = PolySubPreferences.activeProviders(preferences)
+        val config = PolySubPreferences.providerConfig(preferences)
+        val queryContext = AnimeQueryContext(
+            aniListId = ref.aniListId,
+            romajiTitle = ref.romaji ?: anime.title,
+            englishTitle = ref.english,
+            synonyms = ref.synonyms,
+        )
 
-        val allMatched = mutableListOf<ParsedRelease>()
-        val seenHashPerUploader = mutableSetOf<String>()
-
-        for (uploader in uploaders) {
-            val queries = TitleMatcher.buildSearchQueries(
-                romajiTitle = ref.romaji ?: anime.title,
-                englishTitle = ref.english,
-                synonyms = ref.synonyms,
-                uploader = uploader,
-            )
-
-            var foundForUploader = 0
-            for (query in queries) {
-                val items = fetchNyaaItemsWithPagination(uploader, query)
-                val parsed = filterReleases(items, uploader)
-                    .filter { TitleMatcher.matchesAnime(it, candidateTitles) }
-
-                for (release in parsed) {
-                    val dedupKey = "${uploader.id}:${release.nyaaItem.infoHash.ifEmpty { release.rawTitle }}"
-                    if (seenHashPerUploader.add(dedupKey)) {
-                        allMatched += release
-                        foundForUploader++
-                    }
-                }
-
-                // Stop fallback queries once the primary query already found matching releases
-                if (foundForUploader > 0) break
-            }
+        val rawMatches = mutableListOf<ParsedRelease>()
+        for (provider in providers) {
+            rawMatches += runCatching {
+                provider.searchForAnime(client, headers, json, config, queryContext)
+            }.getOrDefault(emptyList())
         }
 
-        return groupReleasesToEpisodes(allMatched)
+        val deduped = TorrentAggregator.deduplicateAndMerge(rawMatches)
+        return groupReleasesToEpisodes(deduped)
     }
 
     internal fun groupReleasesToEpisodes(releases: List<ParsedRelease>): List<SEpisode> {
         if (releases.isEmpty()) return emptyList()
 
         val showBatches = PolySubPreferences.showBatches(preferences)
-        val filtered = if (showBatches) releases else releases.filterNot { it.isBatch }
+        val filtered = if (showBatches) releases else releases.filterNot { it.isBatch && it.fileIndex == null }
 
         val grouped = filtered.groupBy { it.episodeGroupKey() }
 
         return grouped.entries.map { (_, group) ->
             val primary = group.first()
-            val sortedOptions = group
-                .distinctBy { it.nyaaItem.infoHash.ifEmpty { it.rawTitle } }
-                .map { it.toTorrentOption() }
+            val options = TorrentAggregator.deduplicateAndMerge(group).map { it.toTorrentOption() }
 
             val episodeNum = when {
-                primary.isBatch -> primary.episodeNumber ?: -1f
+                primary.isBatch && primary.fileIndex == null -> primary.episodeNumber ?: -1f
                 primary.episodeNumber != null -> primary.episodeNumber
                 else -> -1f
             }
 
             val episodeName = when {
-                primary.isBatch && primary.episodeNumber != null && primary.episodeEnd != null -> {
+                primary.isBatch && primary.fileIndex == null && primary.episodeNumber != null && primary.episodeEnd != null -> {
                     val start = ParsedRelease.formatEpisodeNumber(primary.episodeNumber)
                     val end = ParsedRelease.formatEpisodeNumber(primary.episodeEnd)
                     "[BATCH] Episodes $start ~ $end"
                 }
-                primary.isBatch -> "[BATCH] ${primary.seriesTitle}"
+                primary.isBatch && primary.fileIndex == null -> "[BATCH] ${primary.seriesTitle}"
                 !primary.specialLabel.isNullOrBlank() -> primary.specialLabel
                 primary.episodeNumber != null -> "Episode ${ParsedRelease.formatEpisodeNumber(primary.episodeNumber)}"
                 else -> primary.rawTitle
             }
 
-            val uploaderNames = sortedOptions.map { it.uploaderName }.distinct().joinToString(", ")
-            val qualitySummary = sortedOptions
+            val uploaderNames = options.map { it.uploaderName }.distinct().take(3).joinToString(", ")
+            val qualitySummary = options
                 .mapNotNull { opt ->
                     val res = opt.resolution?.let { "${it}p" } ?: return@mapNotNull null
                     if (opt.codec != null) "$res ${opt.codec}" else res
@@ -330,7 +308,7 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
                 .take(3)
                 .joinToString("/")
 
-            val payload = EpisodePayload(options = sortedOptions)
+            val payload = EpisodePayload(options = options)
             val encodedPayload = encodeBase64Url(json.encodeToString(payload))
 
             SEpisode.create().apply {
@@ -351,6 +329,7 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
 
     // ============================== Video List ==============================
 
+    @Suppress("OVERRIDE_DEPRECATION")
     override fun fetchVideoList(episode: SEpisode): Observable<List<Video>> {
         return Observable.fromCallable {
             buildVideoList(episode.url)
@@ -380,6 +359,7 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
                         preferredCodec != "ANY" && it.codec.equals(preferredCodec, ignoreCase = true)
                     }
                     .thenBy { uploaderOrder[it.uploaderId] ?: Int.MAX_VALUE }
+                    .thenByDescending { it.isSeaDexBest }
                     .thenByDescending { it.resolution ?: 0 }
                     .thenByDescending { it.isRepackOrV2 }
                     .thenByDescending { it.seeders },
@@ -399,12 +379,83 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         PolySubFilters.buildFilterList(PolySubPreferences.activeUploaders(preferences))
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        // ---- Providers ----
+        val providerNames = ProviderRegistry.allProviders.map {
+            when (it.id) {
+                ProviderRegistry.ID_NYAA -> "Nyaa.si (Multi-Uploader)"
+                ProviderRegistry.ID_NEKOBT -> "nekoBT (API JSON + idiomas de legenda)"
+                ProviderRegistry.ID_TOKYOTOSHO -> "TokyoTosho (Fallback RSS)"
+                ProviderRegistry.ID_SEADEX -> "SeaDex (Curadoria BD/Dual-Audio por AniList ID)"
+                else -> it.displayName
+            }
+        }.toTypedArray()
+        val providerIds = ProviderRegistry.allProviders.map { it.id }.toTypedArray()
+
+        MultiSelectListPreference(screen.context).apply {
+            key = PolySubPreferences.KEY_PROVIDERS
+            title = "Providers de torrent ativos"
+            summary = "Deduplicados automaticamente por infoHash entre todos os providers ativos"
+            entries = providerNames
+            entryValues = providerIds
+            setDefaultValue(ProviderRegistry.defaultEnabledIds)
+            setOnPreferenceChangeListener { _, newValue ->
+                @Suppress("UNCHECKED_CAST")
+                val selected = (newValue as? Set<String>) ?: ProviderRegistry.defaultEnabledIds
+                preferences.edit().putStringSet(key, selected).commit()
+            }
+        }.also(screen::addPreference)
+
+        ListPreference(screen.context).apply {
+            key = PolySubPreferences.KEY_NEKOBT_SUB_LANG
+            title = "Filtro de idioma de legenda (nekoBT)"
+            entries = arrayOf(
+                "MultiSub (2+ idiomas ou tag MultiSub)",
+                "Português (PT-BR)",
+                "Inglês (EN)",
+                "Espanhol (ES / LatAm)",
+                "Qualquer idioma",
+            )
+            entryValues = arrayOf(
+                ProviderConfig.SUB_LANG_MULTISUB,
+                ProviderConfig.SUB_LANG_PT_BR,
+                ProviderConfig.SUB_LANG_EN,
+                ProviderConfig.SUB_LANG_ES,
+                ProviderConfig.SUB_LANG_ANY,
+            )
+            setDefaultValue(ProviderConfig.SUB_LANG_MULTISUB)
+            summary = "%s"
+            setOnPreferenceChangeListener { _, newValue ->
+                preferences.edit().putString(key, newValue as String).commit()
+            }
+        }.also(screen::addPreference)
+
+        SwitchPreferenceCompat(screen.context).apply {
+            key = PolySubPreferences.KEY_NEKOBT_EXCLUDE_MTL
+            title = "Excluir traduções por máquina (MTL — nekoBT)"
+            summary = "Ignora releases marcados como tradução automática (machine-translated)"
+            setDefaultValue(true)
+            setOnPreferenceChangeListener { _, newValue ->
+                preferences.edit().putBoolean(key, newValue as Boolean).commit()
+            }
+        }.also(screen::addPreference)
+
+        SwitchPreferenceCompat(screen.context).apply {
+            key = PolySubPreferences.KEY_NEKOBT_EXCLUDE_HARDSUB
+            title = "Excluir Hardsubs (nekoBT)"
+            summary = "Mantém apenas softsubs selecionáveis no player"
+            setDefaultValue(true)
+            setOnPreferenceChangeListener { _, newValue ->
+                preferences.edit().putBoolean(key, newValue as Boolean).commit()
+            }
+        }.also(screen::addPreference)
+
+        // ---- Uploaders (Nyaa) ----
         val builtInNames = UploaderRegistry.builtInProfiles.map { it.displayName }.toTypedArray()
         val builtInIds = UploaderRegistry.builtInProfiles.map { it.id }.toTypedArray()
 
         MultiSelectListPreference(screen.context).apply {
             key = PolySubPreferences.KEY_UPLOADERS
-            title = "Uploaders MultiSub ativos"
+            title = "Uploaders MultiSub ativos (Nyaa)"
             summary = "Selecione quais uploaders MultiSub consultar no Nyaa (Erai-raws ativo por padrão)"
             entries = builtInNames
             entryValues = builtInIds
@@ -434,7 +485,7 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
 
         SwitchPreferenceCompat(screen.context).apply {
             key = PolySubPreferences.KEY_REQUIRE_MULTISUB
-            title = "Exigir tag MultiSub"
+            title = "Exigir tag MultiSub (Nyaa / TokyoTosho)"
             summary = "Filtra apenas lançamentos marcados com [MultiSub], [Multiple Subtitle] ou Multi-Subs"
             setDefaultValue(true)
             setOnPreferenceChangeListener { _, newValue ->
@@ -442,6 +493,7 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
             }
         }.also(screen::addPreference)
 
+        // ---- Playback & Quality ----
         ListPreference(screen.context).apply {
             key = PolySubPreferences.KEY_PREFERRED_QUALITY
             title = "Resolução preferida"
@@ -469,7 +521,7 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         ListPreference(screen.context).apply {
             key = PolySubPreferences.KEY_LINK_TYPE
             title = "Tipo de link torrent"
-            entries = arrayOf("Magnet (com trackers)", "Arquivo .torrent (Nyaa)")
+            entries = arrayOf("Magnet (com trackers)", "Arquivo .torrent (quando disponível)")
             entryValues = arrayOf("magnet", "torrent")
             setDefaultValue(PolySubPreferences.DEFAULT_LINK_TYPE)
             summary = "%s"
@@ -561,46 +613,6 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         return AnimesPage(animes, hasNextPage)
     }
 
-    private fun fetchNyaaItemsWithPagination(uploader: UploaderProfile, query: String): List<NyaaItem> {
-        val rssItems = fetchNyaaRssSafe(uploader.buildRssUrl(baseUrl, query = query))
-        if (rssItems.size < NYAA_PAGE_SIZE) {
-            return rssItems
-        }
-
-        // Long-running anime exceeded the 75-item RSS cap; pull additional HTML pages (up to 3 total)
-        val collected = rssItems.toMutableList()
-        for (page in 2..MAX_HTML_PAGES) {
-            val html = fetchTextSafe(uploader.buildHtmlSearchUrl(baseUrl, query = query, page = page))
-            if (html.isBlank()) break
-            val pageItems = NyaaRssParser.parseHtml(html, baseUrl)
-            if (pageItems.isEmpty()) break
-            collected += pageItems
-            if (!NyaaRssParser.hasNextHtmlPage(html)) break
-        }
-        return collected
-    }
-
-    private fun fetchNyaaRssSafe(url: String): List<NyaaItem> {
-        val body = fetchTextSafe(url)
-        return if (body.isBlank()) emptyList() else NyaaRssParser.parseRss(body)
-    }
-
-    private fun fetchTextSafe(url: String): String {
-        return runCatching {
-            client.newCall(GET(url, headers)).execute().use { response ->
-                if (response.isSuccessful) response.body?.string().orEmpty() else ""
-            }
-        }.getOrDefault("")
-    }
-
-    private fun filterReleases(items: List<NyaaItem>, uploader: UploaderProfile): List<ParsedRelease> {
-        val requireMultiSub = PolySubPreferences.requireMultiSub(preferences)
-        return items
-            .filter { uploader.matchesReleaseGroup(it.title) }
-            .map { ReleaseParser.parse(it, uploader) }
-            .filter { !requireMultiSub || it.isMultiSub }
-    }
-
     private fun AniListMedia.toSAnime(titleLang: String): SAnime {
         val ref = AnimeRef(
             aniListId = id,
@@ -640,10 +652,12 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
     }
 
     private fun ParsedRelease.toTorrentOption(): TorrentOption = TorrentOption(
+        providerId = providerId,
+        providerName = providerName,
         uploaderId = uploaderId,
         uploaderName = uploaderName,
         rawTitle = rawTitle,
-        infoHash = nyaaItem.infoHash,
+        infoHash = canonicalHash,
         torrentUrl = nyaaItem.torrentUrl,
         magnetUrl = nyaaItem.magnetUrl,
         resolution = resolution,
@@ -654,6 +668,11 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         seeders = nyaaItem.seeders,
         isBatch = isBatch,
         isRepackOrV2 = isRepackOrV2,
+        subLanguages = subLanguages,
+        audioLanguages = audioLanguages,
+        fileIndex = fileIndex,
+        isSeaDexBest = isSeaDexBest,
+        isDualAudio = isDualAudio,
     )
 
     private fun encodeAnimeRef(ref: AnimeRef): String =
@@ -687,6 +706,5 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         private const val ANIME_URL_PREFIX = "/anime/"
         private const val EPISODE_URL_PREFIX = "/episode/"
         private const val NYAA_PAGE_SIZE = 75
-        private const val MAX_HTML_PAGES = 3
     }
 }

@@ -17,6 +17,8 @@ data class NyaaItem(
 )
 
 data class ParsedRelease(
+    val providerId: String = "nyaa",
+    val providerName: String = "Nyaa",
     val uploaderId: String,
     val uploaderName: String,
     val rawTitle: String,
@@ -33,10 +35,29 @@ data class ParsedRelease(
     val audioTag: String?,
     val isRepackOrV2: Boolean,
     val nyaaItem: NyaaItem,
+    val subLanguages: List<String> = emptyList(),
+    val audioLanguages: List<String> = emptyList(),
+    val fileIndex: Int? = null,
+    val isSeaDexBest: Boolean = false,
+    val isDualAudio: Boolean = false,
 ) {
-    /** Canonical grouping key for merging multiple qualities/uploaders of the same episode. */
+    val canonicalHash: String
+        get() = InfoHashNormalizer.normalize(nyaaItem.infoHash)
+            .ifEmpty { InfoHashNormalizer.extractFromMagnet(nyaaItem.magnetUrl) }
+
+    /** Unique deduplication key across all providers (handles multi-file SeaDex entries safely). */
+    fun dedupKey(): String {
+        val hash = canonicalHash
+        return if (hash.isNotEmpty()) {
+            "$hash:${fileIndex ?: 0}"
+        } else {
+            "raw:${rawTitle.lowercase()}:${fileIndex ?: 0}"
+        }
+    }
+
+    /** Canonical grouping key for merging multiple qualities/uploaders/providers of the same episode. */
     fun episodeGroupKey(): String {
-        if (isBatch) {
+        if (isBatch && fileIndex == null) {
             val start = episodeNumber?.let { formatEpisodeNumber(it) } ?: "batch"
             val end = episodeEnd?.let { formatEpisodeNumber(it) }
             return if (end != null) "batch:$start-$end" else "batch:$start"
@@ -63,7 +84,7 @@ data class ParsedRelease(
 
 /**
  * Compact serializable payload stored in `SEpisode.url` so `getVideoList` can immediately
- * produce all torrent variants for that episode without extra Nyaa roundtrips.
+ * produce all torrent variants for that episode without extra provider roundtrips.
  */
 @Serializable
 data class EpisodePayload(
@@ -72,6 +93,8 @@ data class EpisodePayload(
 
 @Serializable
 data class TorrentOption(
+    val providerId: String = "nyaa",
+    val providerName: String = "Nyaa",
     val uploaderId: String,
     val uploaderName: String,
     val rawTitle: String,
@@ -86,4 +109,9 @@ data class TorrentOption(
     val seeders: Int = 0,
     val isBatch: Boolean = false,
     val isRepackOrV2: Boolean = false,
+    val subLanguages: List<String> = emptyList(),
+    val audioLanguages: List<String> = emptyList(),
+    val fileIndex: Int? = null,
+    val isSeaDexBest: Boolean = false,
+    val isDualAudio: Boolean = false,
 )

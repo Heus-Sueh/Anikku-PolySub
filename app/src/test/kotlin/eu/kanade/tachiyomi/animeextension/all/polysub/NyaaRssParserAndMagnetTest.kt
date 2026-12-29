@@ -98,6 +98,6 @@ class NyaaRssParserAndMagnetTest {
         assertEquals("https://nyaa.si/download/2202184.torrent", torrentFile)
 
         val label = MagnetBuilder.formatVideoLabel(option)
-        assertEquals("[Erai-raws] 1080p HEVC CR • 431.0 MiB • S:157", label)
+        assertEquals("[Nyaa · Erai-raws] 1080p HEVC CR • 431.0 MiB • S:157", label)
     }
 }
