@@ -16,6 +16,7 @@ object PolySubPreferences {
     const val KEY_UPLOADERS = "active_uploaders"
     const val KEY_CUSTOM_UPLOADERS = "custom_uploaders"
     const val KEY_REQUIRE_MULTISUB = "require_multisub"
+    const val KEY_EXCLUDE_ERAI_RAWS = "exclude_erai_raws"
     const val KEY_PREFERRED_QUALITY = "preferred_quality"
     const val KEY_PREFERRED_CODEC = "preferred_codec"
     const val KEY_LINK_TYPE = "torrent_link_type"
@@ -25,7 +26,7 @@ object PolySubPreferences {
 
     const val DEFAULT_QUALITY = "1080"
     const val DEFAULT_CODEC = "HEVC"
-    const val DEFAULT_LINK_TYPE = "magnet"
+    const val DEFAULT_LINK_TYPE = "auto"
     const val DEFAULT_TITLE_LANG = "romaji"
     const val DEFAULT_NYAA_BASE_URL = "https://nyaa.si"
 
@@ -46,6 +47,7 @@ object PolySubPreferences {
         nyaaBaseUrl = nyaaBaseUrl(prefs),
         activeUploaders = activeUploaders(prefs),
         requireMultiSub = requireMultiSub(prefs),
+        excludeEraiRaws = excludeEraiRaws(prefs),
         showBatches = showBatches(prefs),
         nekoBtSubLangFilter = nekoBtSubLang(prefs),
         nekoBtExcludeMtl = nekoBtExcludeMtl(prefs),
@@ -65,14 +67,19 @@ object PolySubPreferences {
     fun requireMultiSub(prefs: SharedPreferences): Boolean =
         prefs.getBoolean(KEY_REQUIRE_MULTISUB, true)
 
+    fun excludeEraiRaws(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(KEY_EXCLUDE_ERAI_RAWS, false)
+
     fun preferredQuality(prefs: SharedPreferences): Int =
         prefs.getString(KEY_PREFERRED_QUALITY, DEFAULT_QUALITY)?.toIntOrNull() ?: 1080
 
     fun preferredCodec(prefs: SharedPreferences): String =
         prefs.getString(KEY_PREFERRED_CODEC, DEFAULT_CODEC) ?: DEFAULT_CODEC
 
-    fun preferTorrentFile(prefs: SharedPreferences): Boolean =
-        prefs.getString(KEY_LINK_TYPE, DEFAULT_LINK_TYPE) == "torrent"
+    fun preferTorrentFile(prefs: SharedPreferences): Boolean {
+        val mode = prefs.getString(KEY_LINK_TYPE, DEFAULT_LINK_TYPE) ?: DEFAULT_LINK_TYPE
+        return mode == "auto" || mode == "torrent"
+    }
 
     fun showBatches(prefs: SharedPreferences): Boolean =
         prefs.getBoolean(KEY_SHOW_BATCHES, false)

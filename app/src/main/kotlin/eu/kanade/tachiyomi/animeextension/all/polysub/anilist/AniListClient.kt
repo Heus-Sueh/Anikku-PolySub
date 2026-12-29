@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.all.polysub.anilist
 
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.ProviderRuntime
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.TtlCache
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,6 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.Locale
 
 /**
  * Lightweight GraphQL helper for AniList catalog browsing, search, and metadata lookup.
@@ -16,6 +19,7 @@ object AniListClient {
 
     const val GRAPHQL_URL = "https://graphql.anilist.co"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val titleCache = TtlCache<AniListMedia>(maxEntries = 400)
 
     private const val MEDIA_FIELDS = """
         id
@@ -122,8 +126,20 @@ object AniListClient {
         val cleanTitles = titles.distinct().take(15)
         if (cleanTitles.isEmpty()) return emptyMap()
 
+        val resolved = linkedMapOf<String, AniListMedia>()
+        val missing = mutableListOf<String>()
+        for (title in cleanTitles) {
+            val cached = titleCache.get(title.lowercase(Locale.ROOT))
+            if (cached != null) {
+                resolved[title] = cached
+            } else {
+                missing += title
+            }
+        }
+        if (missing.isEmpty()) return resolved
+
         val queryBuilder = StringBuilder("query {\n")
-        cleanTitles.forEachIndexed { index, title ->
+        missing.forEachIndexed { index, title ->
             val escaped = title.replace("\\", "\\\\").replace("\"", "\\\"")
             queryBuilder.append(
                 """  m$index: Page(page: 1, perPage: 1) { media(search: "$escaped", type: ANIME, isAdult: false) { $MEDIA_FIELDS } }""",
@@ -132,27 +148,31 @@ object AniListClient {
         queryBuilder.append("}")
 
         val request = buildGraphQlRequest(queryBuilder.toString(), buildJsonObject {})
-        return runCatching {
+        runCatching {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
-                if (body.isBlank()) return emptyMap()
+                if (body.isBlank()) return resolved
                 val root = json.decodeFromString<JsonObject>(body)
-                val data = root["data"] as? JsonObject ?: return emptyMap()
+                val data = root["data"] as? JsonObject ?: return resolved
 
-                buildMap {
-                    cleanTitles.forEachIndexed { index, title ->
-                        val pageObj = data["m$index"] as? JsonObject ?: return@forEachIndexed
-                        val mediaArr = pageObj["media"] as? kotlinx.serialization.json.JsonArray ?: return@forEachIndexed
-                        val firstElem = mediaArr.firstOrNull() as? JsonObject ?: return@forEachIndexed
-                        runCatching {
-                            json.decodeFromString(AniListMedia.serializer(), firstElem.toString())
-                        }.getOrNull()?.let { media ->
-                            put(title, media)
-                        }
+                missing.forEachIndexed { index, title ->
+                    val pageObj = data["m$index"] as? JsonObject ?: return@forEachIndexed
+                    val mediaArr = pageObj["media"] as? kotlinx.serialization.json.JsonArray ?: return@forEachIndexed
+                    val firstElem = mediaArr.firstOrNull() as? JsonObject ?: return@forEachIndexed
+                    runCatching {
+                        json.decodeFromString(AniListMedia.serializer(), firstElem.toString())
+                    }.getOrNull()?.let { media ->
+                        resolved[title] = media
+                        titleCache.put(
+                            title.lowercase(Locale.ROOT),
+                            media,
+                            ProviderRuntime.TTL_ANILIST_TITLE_MS,
+                        )
                     }
                 }
             }
-        }.getOrDefault(emptyMap())
+        }
+        return resolved
     }
 
     fun cleanDescription(raw: String?): String {

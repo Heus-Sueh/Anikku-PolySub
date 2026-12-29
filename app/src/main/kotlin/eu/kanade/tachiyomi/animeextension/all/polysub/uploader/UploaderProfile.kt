@@ -86,6 +86,8 @@ data class UploaderProfile(
             Regex("""(?i)\bmultiple\s+subtitles?\b"""),
             Regex("""(?i)\[\s*multisub\s*]"""),
             Regex("""(?i)\bmultilanguage\b"""),
+            Regex("""(?i)\bpt[-_]?br\b.*\b(?:eng?|en[-_]?us|es[-_]?la|esp|vostfr|sub\s+esp)\b"""),
+            Regex("""(?i)\b(?:eng?|en[-_]?us|es[-_]?la|esp|vostfr)\b.*\bpt[-_]?br\b"""),
         )
 
         private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -169,6 +171,126 @@ object UploaderRegistry {
         ),
     )
 
+    val UNFUCKED = UploaderProfile(
+        id = "unfucked",
+        displayName = "Unfucked",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[Unfucked]",
+        preferEnglishTitle = false,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*unfucked\s*]"""),
+        ),
+    )
+
+    val KOTOBUKI = UploaderProfile(
+        id = "kotobuki",
+        displayName = "Kotobuki",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[Kotobuki]",
+        preferEnglishTitle = false,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*kotobuki\s*]"""),
+        ),
+    )
+
+    val KEKKAN = UploaderProfile(
+        id = "kekkan",
+        displayName = "Kekkan",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[Kekkan]",
+        preferEnglishTitle = false,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*kekkan\s*]"""),
+        ),
+    )
+
+    val ANITSU = UploaderProfile(
+        id = "anitsu",
+        displayName = "Anitsu",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[Anitsu]",
+        preferEnglishTitle = false,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*anitsu\s*]"""),
+        ),
+    )
+
+    val ICEBLUE = UploaderProfile(
+        id = "iceblue",
+        displayName = "IceBlue",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[IceBlue]",
+        preferEnglishTitle = false,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*iceblue\s*]"""),
+        ),
+    )
+
+    val LOSTYEARS = UploaderProfile(
+        id = "lostyears",
+        displayName = "LostYears",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[LostYears]",
+        preferEnglishTitle = true,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*lostyears\s*]"""),
+        ),
+    )
+
+    val ARI_M = UploaderProfile(
+        id = "ari-m",
+        displayName = "Ari-M",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[Ari-M]",
+        preferEnglishTitle = false,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*ari-m\s*]"""),
+        ),
+    )
+
+    val ANIME_TIME = UploaderProfile(
+        id = "anime-time",
+        displayName = "Anime Time",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[Anime Time]",
+        preferEnglishTitle = true,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*anime\s+time\s*]"""),
+        ),
+    )
+
+    val FEIBANYAMA = UploaderProfile(
+        id = "feibanyama",
+        displayName = "Feibanyama",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[Feibanyama]",
+        preferEnglishTitle = true,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)\[\s*feibanyama\s*]"""),
+        ),
+    )
+
+    val ANON = UploaderProfile(
+        id = "anon",
+        displayName = "anon",
+        enabledByDefault = false,
+        lookupMode = NyaaLookupMode.BY_TAG_QUERY,
+        queryPrefix = "[anon]",
+        preferEnglishTitle = false,
+        releaseGroupPatterns = listOf(
+            Regex("""(?i)^\s*\[\s*anon\s*]"""),
+        ),
+    )
+
     val builtInProfiles: List<UploaderProfile> = listOf(
         ERAI_RAWS,
         TOONSHUB,
@@ -176,7 +298,30 @@ object UploaderRegistry {
         DKB,
         JUDAS,
         TRIX,
+        ANIME_TIME,
+        FEIBANYAMA,
+        ANON,
+        UNFUCKED,
+        KOTOBUKI,
+        KEKKAN,
+        ANITSU,
+        ICEBLUE,
+        LOSTYEARS,
+        ARI_M,
     )
+
+    /** Fallback uploaders used when the user excludes Erai-raws without selecting other uploaders. */
+    val nonEraiFallbackProfiles: List<UploaderProfile> = listOf(
+        TOONSHUB,
+        JUDAS,
+        VARYG,
+        UNFUCKED,
+    )
+
+    fun isEraiRaws(uploaderId: String, uploaderName: String, rawTitle: String): Boolean =
+        uploaderId.equals(ERAI_RAWS.id, ignoreCase = true) ||
+            uploaderName.equals(ERAI_RAWS.displayName, ignoreCase = true) ||
+            ERAI_RAWS.matchesReleaseGroup(rawTitle)
 
     val defaultEnabledIds: Set<String> = builtInProfiles
         .filter { it.enabledByDefault }

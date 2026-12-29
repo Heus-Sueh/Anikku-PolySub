@@ -22,6 +22,11 @@ object PolySubFilters {
         fun selectedUploaderId(): String? = options.getOrNull(state)?.second
     }
 
+    class ExcludeEraiRawsFilter(defaultExcluded: Boolean = false) : AnimeFilter.CheckBox(
+        "Excluir releases do Erai-raws",
+        defaultExcluded,
+    )
+
     class SortFilter : AnimeFilter.Select<String>(
         "Ordenação (AniList)",
         SORT_OPTIONS.map { it.first }.toTypedArray(),
@@ -52,7 +57,10 @@ object PolySubFilters {
         fun selectedValue(): String? = STATUS_OPTIONS.getOrNull(state)?.second
     }
 
-    fun buildFilterList(activeUploaders: List<UploaderProfile>): AnimeFilterList {
+    fun buildFilterList(
+        activeUploaders: List<UploaderProfile>,
+        excludeEraiRawsDefault: Boolean = false,
+    ): AnimeFilterList {
         val uploaderOptions = buildList {
             add("Todos os ativos (${activeUploaders.joinToString(", ") { it.displayName }})" to null)
             activeUploaders.forEach { add(it.displayName to it.id) }
@@ -60,6 +68,7 @@ object PolySubFilters {
         return AnimeFilterList(
             SearchModeFilter(),
             UploaderFilter(uploaderOptions),
+            ExcludeEraiRawsFilter(excludeEraiRawsDefault),
             AnimeFilter.Separator(),
             AnimeFilter.Header("Filtros do catálogo AniList"),
             SortFilter(),

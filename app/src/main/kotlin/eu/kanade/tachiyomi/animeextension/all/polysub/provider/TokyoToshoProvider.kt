@@ -111,16 +111,14 @@ object TokyoToshoProvider : TorrentProvider {
             )
 
             val parsed = ReleaseParser.parse(nyaaItem, profile, providerId = id, providerName = displayName)
+            if (config.excludeEraiRaws && UploaderRegistry.isEraiRaws(parsed.uploaderId, parsed.uploaderName, parsed.rawTitle)) {
+                return@mapNotNull null
+            }
             if (config.requireMultiSub && !parsed.isMultiSub) return@mapNotNull null
             parsed
         }
     }
 
-    private fun fetchText(client: OkHttpClient, headers: Headers, url: String): String {
-        return runCatching {
-            client.newCall(GET(url, headers)).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
-            }
-        }.getOrDefault("")
-    }
+    private fun fetchText(client: OkHttpClient, headers: Headers, url: String): String =
+        ProviderRuntime.fetchCachedText(client, headers, url)
 }

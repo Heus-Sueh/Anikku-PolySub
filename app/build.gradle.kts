@@ -6,7 +6,7 @@ plugins {
 
 val extName = "PolySub"
 val extClass = ".PolySubSource"
-val extVersionCode = 3
+val extVersionCode = 6
 val extLibVersion = 14
 
 android {

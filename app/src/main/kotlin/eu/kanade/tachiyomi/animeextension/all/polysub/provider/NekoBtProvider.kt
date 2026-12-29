@@ -125,6 +125,9 @@ object NekoBtProvider : TorrentProvider {
         )
 
         val base = ReleaseParser.parse(item, matchedProfile, providerId = id, providerName = displayName)
+        if (config.excludeEraiRaws && UploaderRegistry.isEraiRaws(base.uploaderId, base.uploaderName, base.rawTitle)) {
+            return null
+        }
         val isMultiSub = base.isMultiSub || distinctSubs.size >= 2
 
         if (!passesLanguageFilter(distinctSubs, isMultiSub, config)) {
@@ -188,13 +191,8 @@ object NekoBtProvider : TorrentProvider {
         }
     }
 
-    private fun fetchText(client: OkHttpClient, headers: Headers, url: String): String {
-        return runCatching {
-            client.newCall(GET(url, headers)).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
-            }
-        }.getOrDefault("")
-    }
+    private fun fetchText(client: OkHttpClient, headers: Headers, url: String): String =
+        ProviderRuntime.fetchCachedText(client, headers, url)
 
     @Serializable
     private data class NekoBtSearchResponse(

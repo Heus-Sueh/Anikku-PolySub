@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.all.polysub.provider
 
 import eu.kanade.tachiyomi.animeextension.all.polysub.parser.ParsedRelease
 import eu.kanade.tachiyomi.animeextension.all.polysub.uploader.UploaderProfile
+import eu.kanade.tachiyomi.animeextension.all.polysub.uploader.UploaderRegistry
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.OkHttpClient
@@ -10,11 +11,17 @@ data class ProviderConfig(
     val nyaaBaseUrl: String = "https://nyaa.si",
     val activeUploaders: List<UploaderProfile> = emptyList(),
     val requireMultiSub: Boolean = true,
+    val excludeEraiRaws: Boolean = false,
     val showBatches: Boolean = false,
     val nekoBtSubLangFilter: String = SUB_LANG_MULTISUB,
     val nekoBtExcludeMtl: Boolean = true,
     val nekoBtExcludeHardsub: Boolean = true,
 ) {
+    fun effectiveNyaaUploaders(): List<UploaderProfile> {
+        if (!excludeEraiRaws) return activeUploaders
+        val filtered = activeUploaders.filterNot { it.id == UploaderRegistry.ERAI_RAWS.id }
+        return filtered.ifEmpty { UploaderRegistry.nonEraiFallbackProfiles }
+    }
     companion object {
         const val SUB_LANG_MULTISUB = "multisub"
         const val SUB_LANG_PT_BR = "pt-br"
@@ -91,11 +98,22 @@ object ProviderRegistry {
  */
 object TorrentAggregator {
 
-    fun deduplicateAndMerge(releases: List<ParsedRelease>): List<ParsedRelease> {
+    fun deduplicateAndMerge(
+        releases: List<ParsedRelease>,
+        excludeEraiRaws: Boolean = false,
+    ): List<ParsedRelease> {
         if (releases.isEmpty()) return emptyList()
 
-        val merged = LinkedHashMap<String, ParsedRelease>(releases.size)
-        for (incoming in releases) {
+        val filtered = if (excludeEraiRaws) {
+            releases.filterNot {
+                UploaderRegistry.isEraiRaws(it.uploaderId, it.uploaderName, it.rawTitle)
+            }
+        } else {
+            releases
+        }
+
+        val merged = LinkedHashMap<String, ParsedRelease>(filtered.size)
+        for (incoming in filtered) {
             val key = incoming.dedupKey()
             val existing = merged[key]
             if (existing == null) {

@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.animeextension.all.polysub.provider.AnimeQueryContext
 import eu.kanade.tachiyomi.animeextension.all.polysub.provider.NyaaProvider
 import eu.kanade.tachiyomi.animeextension.all.polysub.provider.ProviderConfig
 import eu.kanade.tachiyomi.animeextension.all.polysub.provider.ProviderRegistry
+import eu.kanade.tachiyomi.animeextension.all.polysub.provider.ProviderRuntime
 import eu.kanade.tachiyomi.animeextension.all.polysub.provider.TorrentAggregator
 import eu.kanade.tachiyomi.animeextension.all.polysub.uploader.UploaderRegistry
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -81,16 +82,14 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         return Observable.fromCallable {
             val providers = PolySubPreferences.activeProviders(preferences)
             val config = PolySubPreferences.providerConfig(preferences)
-            val collected = mutableListOf<ParsedRelease>()
-
-            for (provider in providers) {
-                collected += runCatching {
-                    provider.fetchLatest(client, headers, json, config, page)
-                }.getOrDefault(emptyList())
+            val collected = ProviderRuntime.mapParallel(providers) { provider ->
+                provider.fetchLatest(client, headers, json, config, page)
             }
 
-            val deduped = TorrentAggregator.deduplicateAndMerge(collected)
-                .sortedByDescending { it.nyaaItem.pubDateEpochMs }
+            val deduped = TorrentAggregator.deduplicateAndMerge(
+                collected,
+                excludeEraiRaws = config.excludeEraiRaws,
+            ).sortedByDescending { it.nyaaItem.pubDateEpochMs }
 
             val hasNext = page == 1 && providers.any { it.id == ProviderRegistry.ID_NYAA } && deduped.isNotEmpty()
             buildAnimesPageFromReleases(deduped, hasNextPage = hasNext)
@@ -121,9 +120,13 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
     override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val searchMode = filters.filterIsInstance<PolySubFilters.SearchModeFilter>().firstOrNull()
         val uploaderFilter = filters.filterIsInstance<PolySubFilters.UploaderFilter>().firstOrNull()
+        val excludeEraiFilter = filters.filterIsInstance<PolySubFilters.ExcludeEraiRawsFilter>().firstOrNull()
 
         if (searchMode?.isNyaaDirect == true) {
-            val active = PolySubPreferences.activeUploaders(preferences)
+            val config = PolySubPreferences.providerConfig(preferences).copy(
+                excludeEraiRaws = excludeEraiFilter?.state ?: PolySubPreferences.excludeEraiRaws(preferences),
+            )
+            val active = config.effectiveNyaaUploaders()
             val chosen = uploaderFilter?.selectedUploaderId()
                 ?.let { id -> active.firstOrNull { it.id == id } }
                 ?: active.first()
@@ -257,14 +260,14 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
             synonyms = ref.synonyms,
         )
 
-        val rawMatches = mutableListOf<ParsedRelease>()
-        for (provider in providers) {
-            rawMatches += runCatching {
-                provider.searchForAnime(client, headers, json, config, queryContext)
-            }.getOrDefault(emptyList())
+        val rawMatches = ProviderRuntime.mapParallel(providers) { provider ->
+            provider.searchForAnime(client, headers, json, config, queryContext)
         }
 
-        val deduped = TorrentAggregator.deduplicateAndMerge(rawMatches)
+        val deduped = TorrentAggregator.deduplicateAndMerge(
+            rawMatches,
+            excludeEraiRaws = config.excludeEraiRaws,
+        )
         return groupReleasesToEpisodes(deduped)
     }
 
@@ -354,7 +357,8 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
 
         return payload.options
             .sortedWith(
-                compareByDescending<TorrentOption> { it.resolution == preferredQuality }
+                compareBy<TorrentOption> { it.seeders in 1..4 && !it.isSeaDexBest }
+                    .thenByDescending { it.resolution == preferredQuality }
                     .thenByDescending {
                         preferredCodec != "ANY" && it.codec.equals(preferredCodec, ignoreCase = true)
                     }
@@ -375,8 +379,13 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
 
     // ============================== Filters & Preferences ==============================
 
-    override fun getFilterList(): AnimeFilterList =
-        PolySubFilters.buildFilterList(PolySubPreferences.activeUploaders(preferences))
+    override fun getFilterList(): AnimeFilterList {
+        val config = PolySubPreferences.providerConfig(preferences)
+        return PolySubFilters.buildFilterList(
+            activeUploaders = config.effectiveNyaaUploaders(),
+            excludeEraiRawsDefault = config.excludeEraiRaws,
+        )
+    }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         // ---- Providers ----
@@ -493,6 +502,16 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
             }
         }.also(screen::addPreference)
 
+        SwitchPreferenceCompat(screen.context).apply {
+            key = PolySubPreferences.KEY_EXCLUDE_ERAI_RAWS
+            title = "Excluir releases do Erai-raws"
+            summary = "Remove Erai-raws de todos os providers (Nyaa, nekoBT, TokyoTosho, SeaDex) e usa ToonsHub/Judas/VARYG/Unfucked se nenhum outro estiver marcado"
+            setDefaultValue(false)
+            setOnPreferenceChangeListener { _, newValue ->
+                preferences.edit().putBoolean(key, newValue as Boolean).commit()
+            }
+        }.also(screen::addPreference)
+
         // ---- Playback & Quality ----
         ListPreference(screen.context).apply {
             key = PolySubPreferences.KEY_PREFERRED_QUALITY
@@ -521,8 +540,12 @@ class PolySubSource : ConfigurableAnimeSource, AnimeHttpSource() {
         ListPreference(screen.context).apply {
             key = PolySubPreferences.KEY_LINK_TYPE
             title = "Tipo de link torrent"
-            entries = arrayOf("Magnet (com trackers)", "Arquivo .torrent (quando disponível)")
-            entryValues = arrayOf("magnet", "torrent")
+            entries = arrayOf(
+                "Híbrido (.torrent primeiro p/ início rápido, magnet fallback)",
+                "Magnet (com trackers)",
+                "Arquivo .torrent (quando disponível)",
+            )
+            entryValues = arrayOf("auto", "magnet", "torrent")
             setDefaultValue(PolySubPreferences.DEFAULT_LINK_TYPE)
             summary = "%s"
             setOnPreferenceChangeListener { _, newValue ->

@@ -30,24 +30,24 @@ object NyaaProvider : TorrentProvider {
         config: ProviderConfig,
         page: Int,
     ): List<ParsedRelease> {
-        val uploaders = config.activeUploaders
+        val uploaders = config.effectiveNyaaUploaders()
         if (uploaders.isEmpty()) return emptyList()
 
-        val collected = mutableListOf<ParsedRelease>()
-        val primary = uploaders.first()
-
         if (page <= 1) {
-            for (uploader in uploaders) {
-                val xml = fetchText(client, headers, uploader.buildRssUrl(config.nyaaBaseUrl))
+            return ProviderRuntime.mapParallel(uploaders) { uploader ->
+                val xml = ProviderRuntime.fetchCachedText(client, headers, uploader.buildRssUrl(config.nyaaBaseUrl))
                 val items = NyaaRssParser.parseRss(xml)
-                collected += filterReleases(items, uploader, config.requireMultiSub)
+                filterReleases(items, uploader, config.requireMultiSub)
             }
-        } else {
-            val html = fetchText(client, headers, primary.buildHtmlSearchUrl(config.nyaaBaseUrl, page = page))
-            val items = NyaaRssParser.parseHtml(html, config.nyaaBaseUrl)
-            collected += filterReleases(items, primary, config.requireMultiSub)
         }
-        return collected
+        val primary = uploaders.first()
+        val html = ProviderRuntime.fetchCachedText(
+            client,
+            headers,
+            primary.buildHtmlSearchUrl(config.nyaaBaseUrl, page = page),
+        )
+        val items = NyaaRssParser.parseHtml(html, config.nyaaBaseUrl)
+        return filterReleases(items, primary, config.requireMultiSub)
     }
 
     override fun searchForAnime(
@@ -58,9 +58,8 @@ object NyaaProvider : TorrentProvider {
         anime: AnimeQueryContext,
     ): List<ParsedRelease> {
         val candidateTitles = anime.candidateTitles()
-        val matched = mutableListOf<ParsedRelease>()
-
-        for (uploader in config.activeUploaders) {
+        val uploaders = config.effectiveNyaaUploaders()
+        return ProviderRuntime.mapParallel(uploaders) { uploader ->
             val queries = TitleMatcher.buildSearchQueries(
                 romajiTitle = anime.romajiTitle,
                 englishTitle = anime.englishTitle,
@@ -68,18 +67,16 @@ object NyaaProvider : TorrentProvider {
                 uploader = uploader,
             )
 
-            var foundForUploader = 0
+            val hits = mutableListOf<ParsedRelease>()
             for (query in queries) {
                 val items = fetchPaginated(client, headers, config.nyaaBaseUrl, uploader, query)
                 val parsed = filterReleases(items, uploader, config.requireMultiSub)
                     .filter { TitleMatcher.matchesAnime(it, candidateTitles) }
-                matched += parsed
-                foundForUploader += parsed.size
-                if (foundForUploader > 0) break
+                hits += parsed
+                if (parsed.isNotEmpty()) break
             }
+            hits
         }
-
-        return matched
     }
 
     fun filterReleases(
@@ -116,11 +113,6 @@ object NyaaProvider : TorrentProvider {
         return collected
     }
 
-    private fun fetchText(client: OkHttpClient, headers: Headers, url: String): String {
-        return runCatching {
-            client.newCall(GET(url, headers)).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
-            }
-        }.getOrDefault("")
-    }
+    private fun fetchText(client: OkHttpClient, headers: Headers, url: String): String =
+        ProviderRuntime.fetchCachedText(client, headers, url)
 }
